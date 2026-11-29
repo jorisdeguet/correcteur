@@ -9,6 +9,7 @@
     corr inclure DOSSIER MATRICULE
     corr plagiat DOSSIER [options]             similarité entre copies (rapport HTML)
     corr ouvrir SORTIE [--ide pycharm]         parcourt les copies dans l'IDE (ordre.csv)
+    corr nettoyer [SESSION …] [--supprimer]    libère l'espace des sessions passées (~/.correction)
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, console, depots, diagnostic, echeance, ide
+from . import __version__, console, depots, diagnostic, echeance, ide, utilisateur
 from .etat import Etat
 
 
@@ -54,6 +55,8 @@ def _statut(args) -> int:
     console.info(f"Dossier : {racine}")
     console.info(f"Configuration : {etat.chemin_config}")
     console.info(f"Échéance : {config.get('echeance', '(aucune : dernier commit)')}")
+    for g, v in config.get("echeances_groupes", {}).items():
+        console.info(f"  groupe {g} : {v}")
     for m, v in config.get("prolongations", {}).items():
         console.info(f"  prolongation {m} : {v}")
     for m, v in config.get("exclusions", {}).items():
@@ -71,13 +74,15 @@ def _statut(args) -> int:
     console.console.print(table)
     depots_git = depots.lister_depots(racine)
     if depots_git:
-        echeances = echeance.Echeances.depuis(config.get("echeance"), config.get("prolongations"))
+        echeances = echeance.Echeances.depuis(config.get("echeance"), config.get("prolongations"),
+                                              config.get("echeances_groupes"))
         apres = 0
         for d in depots_git:
             from .classe import matricule_dans
             ref = config.get("reference") or echeance.reference_par_defaut(d)
-            sha = echeance.commit_a_echeance(d, echeances.pour(matricule_dans(d.name) or d.name), ref)
-            if echeances.echeance and echeance.commits_apres(d, sha, ref):
+            groupe = next((g for g, _ in echeances.groupes if f"-{g}-" in d.name), None)
+            sha = echeance.commit_a_echeance(d, echeances.pour(matricule_dans(d.name) or d.name, groupe), ref)
+            if echeances.definie and echeance.commits_apres(d, sha, ref):
                 apres += 1
         console.info(f"{len(depots_git)} dépôt(s) git ; {apres} avec des commits après l'échéance.")
     return 0
@@ -148,6 +153,64 @@ def _ouvrir(args) -> int:
     return 0
 
 
+# Ce qui se régénère dans un dossier .correction : copies extraites et environnements Python.
+JETABLES = ("copies*", "python-*")
+
+
+def _taille(chemin: Path) -> int:
+    if chemin.is_file():
+        return chemin.stat().st_size
+    total = 0
+    for p in chemin.rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def _nettoyer(args) -> int:
+    actuelle = utilisateur.session_courante()
+    cibles = args.sessions or [s for s in utilisateur.sessions() if s != actuelle]
+    if not cibles:
+        console.info(f"Rien à nettoyer : seule la session courante ({actuelle}) est présente dans "
+                     f"{utilisateur.racine()}.")
+        return 0
+    en_cours = set(utilisateur.dossiers_enregistres(actuelle)) if actuelle not in cibles else set()
+    elements: list[Path] = []
+    for session in cibles:
+        for d in utilisateur.dossiers_enregistres(session):
+            if d in en_cours:
+                console.info(f"Conservé (utilisé aussi en {actuelle}) : {d}")
+                continue
+            etat = d / ".correction"
+            for motif in JETABLES:
+                elements += sorted(p for p in etat.glob(motif) if p.is_dir())
+        elements.append(utilisateur.racine() / session)
+    elements = [e for e in dict.fromkeys(elements) if e.exists()]
+
+    from rich.table import Table
+    table = Table(title=f"Nettoyage : {', '.join(cibles)}")
+    table.add_column("Dossier"), table.add_column("Taille", justify="right")
+    tailles = {e: _taille(e) for e in elements}
+    for e, t in tailles.items():
+        table.add_row(str(e), f"{t / 1e6:,.0f} Mo")
+    console.console.print(table)
+    console.info(f"Total : {sum(tailles.values()) / 1e9:.2f} Go. Conservés : etat.sqlite, config.toml, PDF, "
+                 f"{utilisateur.racine() / 'config.toml'}.")
+    if not args.supprimer:
+        console.attention("Aperçu seulement : relancez avec --supprimer pour effacer.")
+        return 0
+    for e in elements:
+        try:
+            depots.supprimer(e)
+        except OSError as err:
+            console.erreur(f"{e} : {err}")
+    console.ok(f"{len(elements)} dossier(s) supprimé(s).")
+    return 0
+
+
 def _plagiat(argv: list[str]) -> int:
     from .plagiat.commande import principal
     return principal(argv)
@@ -196,6 +259,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--depuis", help="Matricule par lequel commencer.")
     s.add_argument("--sdk", default="", help="Interpréteur PyCharm à imposer au projet (.idea).")
     s.set_defaults(f=_ouvrir)
+
+    s = sous.add_parser("nettoyer", help="Libère l'espace des sessions passées : copies extraites, "
+                                          "venvs et caches de ~/.correction/<session> (aperçu sans --supprimer).")
+    s.add_argument("sessions", nargs="*", help="Sessions à nettoyer, ex. H26 (défaut : toutes sauf la courante).")
+    s.add_argument("--supprimer", action="store_true", help="Efface vraiment (sinon : aperçu).")
+    s.set_defaults(f=_nettoyer)
 
     sous.add_parser("plagiat", help="Similarité entre copies (corr plagiat --help).")
 

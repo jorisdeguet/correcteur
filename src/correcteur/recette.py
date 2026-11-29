@@ -40,7 +40,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import console, depots, diagnostic, echeance, git_info, notes, typst
+from . import calendrier, console, depots, diagnostic, echeance, git_info, notes, typst, utilisateur
 from .classe import Etudiant, etudiant_inconnu, lire_classe, matricule_dans
 from .etat import Entree, Etat
 from .execution import Resultat, executer_python
@@ -134,11 +134,16 @@ class Recette:
         archives_par_groupe: str | None = None,
         prefixe_dossier: str = "",
         classe_defaut: str | Path | None = None,
+        remise: str | None = None,
+        cours: str | None = None,
     ):
         """
         source : "git" (un dépôt par sous-dossier), "archives" (.zip/.7z) ou "dossiers" (sans git).
         archives_par_groupe : motif de sous-dossier par groupe, ex. "intra-{groupe}".
         prefixe_dossier : préfixe retiré du nom de dossier pour nommer un étudiant hors liste.
+        remise : début du titre de la remise dans le calendrier du prof (~/.correction/config.toml,
+            clé ``calendrier``), ex. "Remise TP2 partie 1" : l'échéance de chaque groupe en vient.
+        cours : filtre du calendrier (« 420-SN1-RE » ou « SN1 »).
         """
         self.nom = nom
         self.version = version
@@ -158,6 +163,8 @@ class Recette:
         self.archives_par_groupe = archives_par_groupe
         self.prefixe_dossier = prefixe_dossier
         self.classe_defaut = classe_defaut
+        self.remise = remise
+        self.cours = cours
         self._corriger: Callable[[Copie, Contexte], Fiche | str | tuple] | None = None
         self._options: Callable[[argparse.ArgumentParser], None] | None = None
         self._preparer: Callable[[Contexte], None] | None = None
@@ -232,6 +239,7 @@ class Recette:
         if not typst.TAILLE_RE.fullmatch(args.font_size):
             parser.error("--font-size doit être une taille Typst, par exemple 8pt.")
         etat = Etat(Path(args.etat).expanduser().resolve() if args.etat else racine)
+        utilisateur.enregistrer_dossier(etat.racine)
         config = etat.config()
         args.racine = racine
 
@@ -255,16 +263,30 @@ class Recette:
         args.groupes = groupes
 
         texte_echeance = None if args.sans_echeance else (args.echeance or config.get("echeance"))
-        args.echeances = echeance.Echeances.depuis(texte_echeance, config.get("prolongations"))
+        args.echeances = echeance.Echeances.depuis(texte_echeance, config.get("prolongations"),
+                                                   self._echeances_groupes(args, config))
         args.reference = args.reference or config.get("reference")
-        if args.echeances.echeance:
-            console.info(f"Échéance : {args.echeances.echeance:%Y-%m-%d %H:%M %Z}"
-                         + (f" ({len(args.echeances.prolongations)} prolongation(s))" if args.echeances.prolongations else ""))
+        if args.echeances.definie:
+            console.info(f"Échéance : {args.echeances.resume()}")
 
         copies = self._decouvrir(racine, classe, groupes, ctx)
         if self._preparer:
             self._preparer(ctx)
         return ctx, copies
+
+    def _echeances_groupes(self, args, config) -> dict[str, str]:
+        """Échéances par groupe : calendrier du prof (si la recette déclare ``remise``), puis
+        ``[echeances_groupes]`` de config.toml. --echeance et --sans-echeance les ignorent."""
+        if args.echeance or args.sans_echeance:
+            return {}
+        groupes = {}
+        if self.remise:
+            groupes = calendrier.echeances(self.remise, self.cours)
+            if not groupes:
+                console.attention(f"Aucune remise « {self.remise} » dans le calendrier "
+                                  f"({utilisateur.racine() / 'config.toml'}, clé calendrier).")
+        groupes.update({str(g): str(d) for g, d in config.get("echeances_groupes", {}).items()})
+        return groupes
 
     def _classe(self, args, config, racine: Path, parser) -> dict[str, Etudiant]:
         """Liste de classe : --classe (relatif au dossier courant), sinon config.toml (relatif au
@@ -352,7 +374,8 @@ class Recette:
             if e.id in exclusions:
                 console.info(f"Exclu : {e.nom_affiche} ({e.id}) — {exclusions[e.id]}")
                 continue
-            copies.append(Copie(e, source, nature, echeance=args.echeances.pour(e.id), reference=args.reference,
+            copies.append(Copie(e, source, nature, echeance=args.echeances.pour(e.id, e.groupe),
+                                reference=args.reference,
                                 locale=bool(args.travail_local) and nature == "git"))
         copies.sort(key=lambda c: (c.groupe, c.etudiant.cle_tri))
 

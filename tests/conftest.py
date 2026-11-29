@@ -46,3 +46,11 @@ def classe_csv(tmp_path):
         "1111111;\"Roy, Charles\";1060;charles\n",
         encoding="utf-8-sig")
     return chemin
+
+
+@pytest.fixture(autouse=True)
+def dossier_utilisateur(tmp_path_factory, monkeypatch):
+    """~/.correction isolé : les tests n'écrivent jamais dans le vrai dossier du prof."""
+    racine = tmp_path_factory.mktemp("correction-utilisateur")
+    monkeypatch.setenv("CORRECTEUR_DOSSIER", str(racine))
+    return racine

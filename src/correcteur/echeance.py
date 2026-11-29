@@ -3,6 +3,8 @@
 Les dates s'écrivent en ISO 8601 ; sans fuseau, l'heure locale de la machine est utilisée ::
 
     echeance = "2026-11-04T23:59:59"
+    [echeances_groupes]              # par groupe (priorité sur l'échéance commune)
+    1070 = "2026-11-26T23:59"
     [prolongations]
     2538179 = "+1j"                  # relatif à l'échéance : +1j, +36h, +90min
     6309202 = "2026-11-06T12:00"     # ou une date absolue
@@ -54,27 +56,45 @@ def appliquer_prolongation(echeance: datetime, prolongation: str) -> datetime:
 
 @dataclass(frozen=True)
 class Echeances:
-    """Échéance commune et prolongations individuelles."""
+    """Échéance commune, échéances par groupe et prolongations individuelles.
+
+    Une prolongation relative (« +1j ») part de l'échéance du groupe de l'étudiant."""
 
     echeance: datetime | None = None
     prolongations: tuple[tuple[str, str], ...] = ()
+    groupes: tuple[tuple[str, datetime], ...] = ()
 
     @classmethod
-    def depuis(cls, echeance: str | None, prolongations: dict[str, str] | None = None) -> "Echeances":
+    def depuis(cls, echeance: str | None, prolongations: dict[str, str] | None = None,
+               groupes: dict[str, str] | None = None) -> "Echeances":
         return cls(lire_date(echeance) if echeance else None,
-                   tuple(sorted((str(k), str(v)) for k, v in (prolongations or {}).items())))
+                   tuple(sorted((str(k), str(v)) for k, v in (prolongations or {}).items())),
+                   tuple(sorted((str(g), lire_date(d)) for g, d in (groupes or {}).items())))
 
-    def pour(self, matricule: str) -> datetime | None:
+    @property
+    def definie(self) -> bool:
+        return self.echeance is not None or bool(self.groupes)
+
+    def du_groupe(self, groupe: str | None) -> datetime | None:
+        return dict(self.groupes).get(str(groupe), self.echeance) if groupe else self.echeance
+
+    def pour(self, matricule: str, groupe: str | None = None) -> datetime | None:
         """Échéance de cet étudiant (None = pas d'échéance : dernier commit)."""
-        if self.echeance is None:
-            return None
+        base = self.du_groupe(groupe)
         for cle, valeur in self.prolongations:
             if cle == matricule:
-                return appliquer_prolongation(self.echeance, valeur)
-        return self.echeance
+                return appliquer_prolongation(base, valeur) if base else lire_date(valeur)
+        return base
 
     def prolongee(self, matricule: str) -> bool:
         return any(cle == matricule for cle, _ in self.prolongations)
+
+    def resume(self) -> str:
+        morceaux = [f"{self.echeance:%Y-%m-%d %H:%M %Z}"] if self.echeance else []
+        morceaux += [f"{g} → {d:%Y-%m-%d %H:%M}" for g, d in self.groupes]
+        if self.prolongations:
+            morceaux.append(f"{len(self.prolongations)} prolongation(s)")
+        return " ; ".join(morceaux)
 
 
 def _git(depot: Path, *args: str, delai: float = 30) -> str:
