@@ -46,6 +46,8 @@ def executer_question(path: Path, timeout: int, prefix_args: list[str] | None = 
         statut = "Interpréteur introuvable"
     else:
         statut = f"Code de retour : {r.code}"
+        if r.erreur:
+            statut += f" — {r.erreur}"
     return r.stdout, r.stderr, statut
 
 
@@ -92,7 +94,7 @@ class Examen:
                     "filename": str(chemin.relative_to(projet)),
                     "source": source,
                     "status": statut,
-                    "crashed": bool(erreurs) or statut != "Code de retour : 0",
+                    "crashed": bool(erreurs) or not statut.startswith("Code de retour : 0"),
                     "identical": numero in self.attendus and sortie_normalisee(sortie) == self.attendus[numero],
                     "forbidden": notions_interdites(source, self.interdits),
                 }

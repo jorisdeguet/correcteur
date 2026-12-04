@@ -129,3 +129,43 @@ def test_notes_csv_et_pdf(tmp_path):
     csv_ = notes.ecrire_csv(tmp_path / "n.csv", lignes).read_text(encoding="utf-8-sig")
     assert "1,5" in csv_ and "Tremblay, Alice" in csv_
     assert notes.page_notes(tmp_path / "n.pdf", "1050", lignes, "légende").exists()
+
+
+# ─── Erreurs Python : syntaxe ou exécution ───────────────────────────────────
+
+@pytest.mark.parametrize("source, nature, type_, ligne", [
+    ("x = 1\nif x == 1\n    print(x)\n", "syntaxe", "SyntaxError", 2),
+    ("def f():\nreturn 1\n", "syntaxe", "IndentationError", 2),
+    ("x = 1\nprint(x / 0)\n", "exécution", "ZeroDivisionError", 2),
+    ("d = {}\n\ndef f():\n    return d['a']\n\nf()\n", "exécution", "KeyError", 4),
+])
+def test_nature_erreur_python(tmp_path, source, nature, type_, ligne):
+    (tmp_path / "q.py").write_text(source, encoding="utf-8")
+    r = execution.executer_python("q.py", cwd=tmp_path, delai=10)
+    e = execution.analyser_erreur(r.stderr)
+    assert (e["nature"], e["type"], e["fichier"], e["ligne"]) == (nature, type_, "q.py", ligne)
+    titre = "erreur de syntaxe" if nature == "syntaxe" else "erreur à l'exécution"
+    assert r.erreur.startswith(f"{titre} : {type_} (q.py, ligne {ligne})")
+    assert r.statut.startswith("code de retour 1 — " + titre)
+
+
+def test_erreur_syntaxe_dans_module_importe(tmp_path):
+    (tmp_path / "eleve.py").write_text("def f(:\n    pass\n", encoding="utf-8")
+    (tmp_path / "harnais.py").write_text("import eleve\n", encoding="utf-8")
+    r = execution.executer_python("harnais.py", cwd=tmp_path, delai=10)
+    e = execution.analyser_erreur(r.stderr)
+    assert (e["nature"], e["fichier"], e["ligne"]) == ("syntaxe", "eleve.py", 1)
+
+
+def test_erreur_dans_bibliotheque_pointe_le_code_etudiant(tmp_path):
+    (tmp_path / "q.py").write_text("import json\n\njson.loads('{')\n", encoding="utf-8")
+    r = execution.executer_python("q.py", cwd=tmp_path, delai=10)
+    e = execution.analyser_erreur(r.stderr)
+    assert (e["nature"], e["type"], e["fichier"], e["ligne"]) == ("exécution", "JSONDecodeError", "q.py", 3)
+
+
+def test_sans_trace_python_pas_d_erreur(tmp_path):
+    (tmp_path / "q.py").write_text("import sys\nprint('oups', file=sys.stderr)\nsys.exit(2)\n", encoding="utf-8")
+    r = execution.executer_python("q.py", cwd=tmp_path, delai=10)
+    assert r.erreur == "" and r.statut == "code de retour 2"
+    assert execution.analyser_erreur("FAILURE: Build failed with an exception.\nBuildException") is None

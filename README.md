@@ -21,7 +21,7 @@ Un script de correction déclare la librairie en en-tête ([PEP 723](https://pep
 ```python
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["correcteur @ git+https://github.com/jorisdeguet/correcteur@v0.2.0"]
+# dependencies = ["correcteur @ git+https://github.com/jorisdeguet/correcteur@v0.3.0"]
 # ///
 ```
 

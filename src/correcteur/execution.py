@@ -14,6 +14,7 @@ votre compte.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -52,12 +53,64 @@ class Resultat:
             return f"commande introuvable : {self.commande[0]}"
         if self.delai_depasse:
             return f"arrêt après {self.extra.get('delai', '?')} s (délai dépassé)"
-        return f"code de retour {self.code}"
+        erreur = self.erreur
+        return f"code de retour {self.code}" + (f" — {erreur}" if erreur else "")
+
+    @property
+    def erreur(self) -> str:
+        """Nature de l'erreur Python lue dans stderr (voir :func:`decrire_erreur`), "" sinon."""
+        return "" if self.reussi or self.delai_depasse else decrire_erreur(self.stderr)
 
     @property
     def sortie(self) -> str:
         """stdout puis stderr."""
         return (self.stdout + ("\n" + self.stderr if self.stderr.strip() else "")).strip()
+
+
+# ─── Erreurs Python ──────────────────────────────────────────────────────────
+
+# Levées à la compilation du fichier (avant toute exécution) : le programme n'a pas démarré.
+ERREURS_SYNTAXE = ("SyntaxError", "IndentationError", "TabError")
+_EXCEPTION = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?([A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt|Warning))(?::\s*(.*))?$")
+_CADRE = re.compile(r'^\s*File "([^"]+)", line (\d+)')
+_HORS_ETUDIANT = ("site-packages", "<frozen", f"{os.sep}lib{os.sep}python", "\\Lib\\")
+
+
+def analyser_erreur(stderr: str) -> dict | None:
+    """Dernière exception Python de stderr : ``{"nature", "type", "message", "fichier", "ligne"}``.
+
+    ``nature`` vaut ``"syntaxe"`` (SyntaxError, IndentationError, TabError : le fichier n'a pas pu
+    être compilé, rien n'a été exécuté) ou ``"exécution"`` (exception levée en cours de route).
+    ``fichier``/``ligne`` : dernier cadre hors bibliothèques (site-packages, stdlib), donc en principe
+    le code étudiant. None si stderr ne contient pas de trace Python (sys.exit, simple message…).
+    """
+    lignes = [l for l in stderr.strip().splitlines() if l.strip()]
+    for i in range(len(lignes) - 1, -1, -1):
+        m = _EXCEPTION.match(lignes[i].strip())
+        if m:
+            break
+    else:
+        return None
+    cadres = [c for c in (_CADRE.match(l) for l in lignes[:i]) if c]
+    if not cadres:  # pas une trace Python (gradle, flutter, message libre…)
+        return None
+    type_, message = m.group(1), (m.group(2) or "").strip()
+    propres = [c for c in cadres if not any(h in c.group(1) for h in _HORS_ETUDIANT)]
+    c = (propres or cadres)[-1]
+    fichier, ligne = os.path.basename(c.group(1)), int(c.group(2))
+    return {"nature": "syntaxe" if type_ in ERREURS_SYNTAXE else "exécution",
+            "type": type_, "message": message, "fichier": fichier, "ligne": ligne}
+
+
+def decrire_erreur(stderr: str, longueur: int = 80) -> str:
+    """« erreur de syntaxe : IndentationError (q.py, ligne 4) » ou « erreur à l'exécution : … », "" sinon."""
+    e = analyser_erreur(stderr)
+    if e is None:
+        return ""
+    lieu = ", ".join(x for x in (e["fichier"], e["ligne"] and f"ligne {e['ligne']}") if x)
+    message = e["message"][:longueur] + ("…" if len(e["message"]) > longueur else "")
+    titre = "erreur de syntaxe" if e["nature"] == "syntaxe" else "erreur à l'exécution"
+    return f"{titre} : {e['type']}" + (f" ({lieu})" if lieu else "") + (f" : {message}" if message else "")
 
 
 def _lire_borne(flux, maximum: int) -> str:
